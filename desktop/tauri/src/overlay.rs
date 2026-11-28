@@ -119,6 +119,19 @@ impl Shell {
         }
     }
 
+    /// Moves the window with the mouse (the HUD's grip, while click-through is off).
+    pub(crate) fn overlay_start_drag(&self) {
+        let (win, click_through) = {
+            let o = self.overlay.lock().unwrap();
+            (o.win.clone(), o.click_through)
+        };
+        if let (Some(win), false) = (win, click_through) {
+            if let Err(e) = win.start_dragging() {
+                eprintln!("[overlay] could not start moving the overlay: {e}");
+            }
+        }
+    }
+
     /// Re-applies opacity and hotkeys after a settings change.
     pub(crate) fn overlay_apply_settings(self: &Arc<Self>) {
         let (win, in_game) = {

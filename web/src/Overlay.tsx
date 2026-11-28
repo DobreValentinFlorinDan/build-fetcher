@@ -6,7 +6,7 @@
 // as a build order: the starting items at the start, the items built, then each next buy until the build is full,
 // following the user's gold, the components already bought and the enemy's and lane opponent's items. Each step keeps
 // other items for its slot beside it, so the choice stays the player's.
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useServer } from './api.ts';
 import { Evidence, Img } from './components.tsx';
 import { useDd } from './ddragon.ts';
@@ -84,6 +84,16 @@ function Plan({ plan }: { plan: BuildPlan }) {
                     {i === 0 ? goldLine(s.buy, (p) => dd.itemName(p)) : s.buy.short === 0 ? `Affordable after the above (${s.buy.cost})` : `${s.buy.cost} gold`}
                   </div>
                   <div className="truncate text-[11px] text-muted">{s.why}</div>
+                  {(s.parts?.length ?? 0) > 0 && (
+                    <div className="mt-0.5 flex items-center gap-0.5" title={`Components, best to start with first: ${s.parts!.map((p) => dd.itemName(p)).join(' → ')}`}>
+                      <span className="mr-0.5 text-[10px] text-muted">parts</span>
+                      {s.parts!.map((p, k) => (
+                        <span key={`${p}-${k}`} className={k === 0 ? 'rounded ring-1 ring-accent' : 'opacity-75'}>
+                          <Img src={dd.itemIcon(p)} title={dd.itemName(p)} size={i === 0 ? 18 : 15} />
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 {i === 0 && s.alternatives.length > 0 && (
                   <div className="flex shrink-0 items-center gap-0.5 self-center opacity-80">
@@ -114,6 +124,16 @@ export function Overlay() {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
   }, []);
+  // 1.5.3: the overlay moves by its header while click-through is off (the click-through hotkey toggles it).
+  const [unlocked, setUnlocked] = useState(false);
+  const [hotkey, setHotkey] = useState('Ctrl+Shift+Tab');
+  useEffect(() => {
+    if (!desktop) return;
+    desktop.overlay.state().then((s) => setUnlocked(!s.clickThrough)).catch(() => {});
+    desktop.settings.get().then((s) => setHotkey(s.hotkeys.toggleClickThrough)).catch(() => {});
+    return desktop.overlay.onState((s) => setUnlocked(!s.clickThrough));
+  }, []);
+  const canDrag = unlocked && !!desktop?.overlay.startDrag;
   const ctx = live?.context;
   const advice = live?.advice;
   // With a plan, only the answers it doesn't already list.
@@ -122,8 +142,17 @@ export function Overlay() {
   const buyFor = (o: RankedOption) => advice?.buys?.find((b) => b.item === Number(o.option.key.split(/[,>]/)[0]));
   return (
     <div ref={ref} className="w-[300px] select-none rounded-lg border border-line/70 bg-bg/85 p-2.5 text-fg">
-      <header className="mb-2 flex items-center justify-between text-[11px] text-muted">
-        <span className="font-semibold tracking-widest text-accent">BUILD FETCHER</span>
+      <header
+        className={`mb-2 flex items-center justify-between text-[11px] text-muted ${canDrag ? 'cursor-move rounded bg-line/40 px-1' : ''}`}
+        onMouseDown={(e) => {
+          if (canDrag && e.button === 0) {
+            e.preventDefault();
+            desktop?.overlay.startDrag?.();
+          }
+        }}
+        title={desktop ? (canDrag ? `Drag to move. ${hotkey} locks it again (clicks then go to the game).` : `${hotkey} unlocks the overlay to move it.`) : undefined}
+      >
+        <span className="font-semibold tracking-widest text-accent">{canDrag ? '⠿ ' : ''}BUILD FETCHER</span>
         {ctx && <span>{dd.championName(ctx.draft.champion)}{ctx.draft.role ? ` · ${ROLE_NAMES[ctx.draft.role]}` : ''}</span>}
       </header>
       {!live && <p className="text-[12px] text-muted">{server.connected ? 'Waiting for a game.' : 'Connecting…'}</p>}

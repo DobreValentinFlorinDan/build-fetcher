@@ -14,6 +14,7 @@
     "allow-overlay-set-visible",
     "allow-overlay-set-click-through",
     "allow-overlay-fit-height",
+    "allow-overlay-start-drag",
     "allow-backup-pick-save",
     "allow-backup-pick-open",
     "allow-restart-app"

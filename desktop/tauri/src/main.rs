@@ -549,6 +549,17 @@ fn overlay_fit_height(webview: Webview, shell: State<Arc<Shell>>, px: Option<f64
     Ok(())
 }
 
+/// 1.5.3: the overlay's grip moves the window (it has no title bar). Only the overlay's own page, and only while
+/// click-through is off: the window then takes the mouse; the move is saved by the Moved handler.
+#[tauri::command]
+fn overlay_start_drag(webview: Webview, shell: State<Arc<Shell>>) -> Result<(), String> {
+    trusted(&shell, &webview)?;
+    if webview.label() == overlay::LABEL {
+        shell.overlay_start_drag();
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ main
 
 /// The folder the dashboard (dist/) comes from: next to the executable when installed, the repository in a
@@ -614,6 +625,7 @@ fn main() {
             overlay_set_visible,
             overlay_set_click_through,
             overlay_fit_height,
+            overlay_start_drag,
             backup_pick_save,
             backup_pick_open,
             restart_app

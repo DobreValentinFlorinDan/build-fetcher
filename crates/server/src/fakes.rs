@@ -469,7 +469,7 @@ impl BuildSource for StubBuildSource {
                 let cost = price(id);
                 let buy = BuyNote { item: id, cost, short: cost.saturating_sub(left), part: None, part_cost: None, reason: None };
                 left = left.saturating_sub(cost);
-                PlanStep { item: id, label: self.item_name(id), buy, why: why.into(), counter: false, alternatives: vec![] }
+                PlanStep { item: id, label: self.item_name(id), buy, why: why.into(), counter: false, alternatives: vec![], parts: vec![] }
             })
             .collect();
         let plan = Some(BuildPlan { start, done, steps });

@@ -677,6 +677,10 @@ pub struct PlanStep {
     pub counter: bool,
     /// Other items that fill this slot well, best first (the choice stays the player's).
     pub alternatives: Vec<i64>,
+    /// 1.5.3: the recipe's components still to buy, best first: what answers the enemy's (or the lane opponent's)
+    /// build, then what suits the champion's damage, then the bigger part. The first one the gold covers is the buy now.
+    #[serde(default)]
+    pub parts: Vec<i64>,
 }
 
 /// An item's price from where the user stands. Only what the player can see goes in: their own gold and items, and

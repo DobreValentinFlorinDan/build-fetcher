@@ -677,6 +677,10 @@ pub struct PlanStep {
     pub counter: bool,
     /// Other items that fill this slot well, best first (the choice stays the player's).
     pub alternatives: Vec<i64>,
+    /// 1.5.3: the recipe's components still to buy, best first: what answers the enemy's (or the lane opponent's)
+    /// build, then what suits the champion's damage, then the bigger part. The first one the gold covers is the buy now.
+    #[serde(default)]
+    pub parts: Vec<i64>,
 }
 
 /// An item's price from where the user stands. Only what the player can see goes in: their own gold and items, and
@@ -700,6 +704,103 @@ pub struct BuyNote {
 pub trait BuildSource: Send + Sync {
     fn recommend(&self, ctx: &DraftContext) -> anyhow::Result<BuildRecommendation>;
     fn live(&self, ctx: &LiveContext) -> anyhow::Result<LiveAdvice>;
+    /// 1.5.3: each champion's share of its stored games per role (`Role::ALL` order), for telling who plays which lane
+    /// in game. Empty when nothing is stored yet.
+    fn role_shares(&self) -> std::collections::HashMap<i64, [f64; 5]> {
+        Default::default()
+    }
+}
+
+/// What tells an enemy's lane in game (1.5.3).
+#[derive(Clone, Debug, Default)]
+pub struct LaneSignals {
+    pub champion: i64,
+    /// The Live Client's `position`: the champ-select assignment, which stays put when players swap roles.
+    pub assigned: Option<Role>,
+    pub smite: bool,
+    /// A support quest item (World Atlas and its upgrades).
+    pub support_item: bool,
+    /// The champion's share of its games per role (`Role::ALL` order), when games are stored.
+    pub shares: Option<[f64; 5]>,
+    /// The champion's first Data Dragon tag ("Marksman", "Support"…), for when no games are stored.
+    pub tag: Option<String>,
+}
+
+/// Support quest items (World Atlas, Runic Compass, Bounty of Worlds and their upgrades).
+pub const SUPPORT_ITEMS: [i64; 8] = [3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877];
+
+/// Each player's lane (one per role) for a team of five: the assignment with the highest likelihood from how often
+/// each champion plays each role, Smite (jungle), a support item (support) and the champ-select position, which
+/// counts only as a hint because players swap roles in champ select (a Kalista assigned top who lanes bot). Any other
+/// team size keeps the assigned positions.
+pub fn assign_lanes(team: &[LaneSignals]) -> Vec<Option<Role>> {
+    if team.len() != 5 {
+        return team.iter().map(|p| p.assigned).collect();
+    }
+    let any_smite = team.iter().any(|p| p.smite);
+    let score = |p: &LaneSignals, k: usize| -> f64 {
+        let r = Role::ALL[k];
+        let prior = match &p.shares {
+            Some(s) if s.iter().sum::<f64>() > 0.0 => s[k] / s.iter().sum::<f64>(),
+            _ => {
+                let main = match p.tag.as_deref() {
+                    Some("Marksman") => Role::Bottom,
+                    Some("Support") => Role::Utility,
+                    Some("Mage") | Some("Assassin") => Role::Middle,
+                    _ => Role::Top,
+                };
+                if r == main {
+                    0.6
+                } else {
+                    0.1
+                }
+            }
+        };
+        let mut x = (prior + 0.02).ln();
+        if p.assigned == Some(r) {
+            x += 3f64.ln();
+        }
+        if any_smite {
+            x += match (p.smite, r == Role::Jungle) {
+                (true, true) => 6.0,
+                (true, false) => -6.0,
+                (false, true) => -4.0,
+                (false, false) => 0.0,
+            };
+        }
+        if p.support_item {
+            x += if r == Role::Utility { 6.0 } else { -3.0 };
+        }
+        x
+    };
+    let mut best: (f64, [usize; 5]) = (f64::NEG_INFINITY, [0, 1, 2, 3, 4]);
+    let mut perm = [0usize, 1, 2, 3, 4];
+    // Heap's algorithm over the 120 orders: perm[i] is player i's role.
+    let mut c = [0usize; 5];
+    let eval = |perm: &[usize; 5], best: &mut (f64, [usize; 5])| {
+        let s: f64 = (0..5).map(|i| score(&team[i], perm[i])).sum();
+        if s > best.0 + 1e-12 {
+            *best = (s, *perm);
+        }
+    };
+    eval(&perm, &mut best);
+    let mut i = 0;
+    while i < 5 {
+        if c[i] < i {
+            if i % 2 == 0 {
+                perm.swap(0, i);
+            } else {
+                perm.swap(c[i], i);
+            }
+            eval(&perm, &mut best);
+            c[i] += 1;
+            i = 0;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    best.1.iter().map(|k| Some(Role::ALL[*k])).collect()
 }
 
 // ------------------------------------------------------------------------------------------------ status
@@ -863,5 +964,48 @@ mod tests {
         assert_eq!(Role::from_riot("utility"), Some(Role::Utility));
         assert_eq!(Role::from_riot(""), None);
         assert_eq!(serde_json::to_string(&Role::Utility).unwrap(), "\"UTILITY\"");
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+
+    fn p(champion: i64, assigned: Role, shares: [f64; 5]) -> LaneSignals {
+        LaneSignals { champion, assigned: Some(assigned), shares: Some(shares), ..Default::default() }
+    }
+
+    /// Kalista assigned top swapped with Sett assigned support in champ select: Sett is the top laner.
+    #[test]
+    fn role_swaps_follow_the_champions() {
+        let team = vec![
+            p(429, Role::Top, [0.01, 0.0, 0.01, 0.97, 0.01]),       // Kalista
+            LaneSignals { smite: true, ..p(64, Role::Jungle, [0.0, 0.99, 0.0, 0.0, 0.01]) }, // Lee Sin
+            p(103, Role::Middle, [0.0, 0.0, 0.95, 0.03, 0.02]),     // Ahri
+            p(412, Role::Bottom, [0.0, 0.0, 0.0, 0.01, 0.99]),      // Thresh
+            p(875, Role::Utility, [0.65, 0.02, 0.03, 0.0, 0.30]),   // Sett
+        ];
+        let r = assign_lanes(&team);
+        assert_eq!(r, vec![Some(Role::Bottom), Some(Role::Jungle), Some(Role::Middle), Some(Role::Utility), Some(Role::Top)]);
+    }
+
+    /// Without a swap, the assigned positions stand, even for an off-role pick (a support Sett).
+    #[test]
+    fn assigned_positions_stand_without_a_swap() {
+        let team = vec![
+            p(266, Role::Top, [0.9, 0.0, 0.1, 0.0, 0.0]),
+            LaneSignals { smite: true, ..p(64, Role::Jungle, [0.0, 0.99, 0.0, 0.0, 0.01]) },
+            p(103, Role::Middle, [0.0, 0.0, 0.95, 0.03, 0.02]),
+            p(222, Role::Bottom, [0.0, 0.0, 0.0, 1.0, 0.0]),
+            LaneSignals { support_item: true, ..p(875, Role::Utility, [0.65, 0.02, 0.03, 0.0, 0.30]) },
+        ];
+        let r = assign_lanes(&team);
+        assert_eq!(r, vec![Some(Role::Top), Some(Role::Jungle), Some(Role::Middle), Some(Role::Bottom), Some(Role::Utility)]);
+    }
+
+    #[test]
+    fn other_team_sizes_keep_the_assignment() {
+        let team = vec![p(429, Role::Top, [0.0, 0.0, 0.0, 1.0, 0.0])];
+        assert_eq!(assign_lanes(&team), vec![Some(Role::Top)]);
     }
 }

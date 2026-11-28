@@ -26,6 +26,7 @@
       setVisible: (visible) => call('overlay_set_visible', { visible: !!visible }),
       setClickThrough: (on) => call('overlay_set_click_through', { on: !!on }),
       fitHeight: (px) => { call('overlay_fit_height', { px: Number(px) }).catch(() => {}); },
+      startDrag: () => { call('overlay_start_drag').catch(() => {}); },
       onState: (cb) => on('bf:overlay-state', cb),
     },
     keepAwake: {

@@ -149,6 +149,8 @@ struct PlanInput<'a> {
     counters: &'a [(RankedOption, String)],
     wants: &'a [Want],
     enemy: &'a [i64],
+    /// The user's champion deals mostly magic damage.
+    magic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -950,8 +952,34 @@ impl Recommender {
             }
         }
         let lates = self.ranked_kind(&ev, OptionKind::LateItem, opponent.is_some(), profile.is_some(), role_thin);
-        let plan = self.plan(ctx, &PlanInput { start: &start, cores: &cores, firsts: &firsts, lates: &lates, ranked: &pool, counters: &counters, wants: &wants, enemy: &enemy }, &open);
+        let plan = self.plan(ctx, &PlanInput { start: &start, cores: &cores, firsts: &firsts, lates: &lates, ranked: &pool, counters: &counters, wants: &wants, enemy: &enemy, magic: magic_me }, &open);
         Ok(LiveAdvice { next_buys, counters, predicted_win: now.map(|n| n.0), notes, buys, plan: Some(plan) })
+    }
+
+    /// `id`'s components still to buy (owned ones count once), best to start with first: one that answers what the
+    /// enemy or the lane opponent builds (armor against attack damage, magic resist against ability power, grievous
+    /// wounds against healing…), then one that suits the champion's damage, then the bigger part (more stats now).
+    fn part_order(&self, id: i64, owned: &[i64], inp: &PlanInput) -> Vec<i64> {
+        let Some(it) = self.data.item(id) else { return vec![] };
+        let mut pool = owned.to_vec();
+        let mut parts = vec![];
+        for c in &it.from {
+            match pool.iter().position(|x| x == c) {
+                Some(k) => {
+                    pool.remove(k);
+                }
+                None => parts.push(*c),
+            }
+        }
+        let score = |c: i64| -> f64 {
+            let Some(m) = self.data.item(c) else { return 0.0 };
+            let has = |t: &str| m.tags.iter().any(|x| x == t);
+            let answers = inp.wants.iter().filter(|w| w.kind.fits(m)).map(|w| if w.lane { 3.5 } else { 3.0 }).fold(0.0, f64::max);
+            let suits = if inp.magic { has("SpellDamage") } else { has("Damage") || has("CriticalStrike") || has("AttackSpeed") };
+            answers + if suits { 2.0 } else { 0.0 } + m.gold_total / 1000.0
+        };
+        parts.sort_by(|a, b| score(*b).total_cmp(&score(*a)).then(a.cmp(b)));
+        parts
     }
 
     /// A section's options in display order (as in champ select, by counts: supported ones by estimate, thin after).
@@ -1128,11 +1156,20 @@ impl Recommender {
         let steps = steps
             .into_iter()
             .map(|s| {
-                let buy = self.buy_note(s.item, &pool, gold, inp.enemy);
+                let mut buy = self.buy_note(s.item, &pool, gold, inp.enemy);
+                let parts = self.part_order(s.item, &pool, inp);
+                // The part to buy now: the best ranked one the gold covers (else buy_note's biggest affordable part).
+                if buy.short > 0 {
+                    let cost_of = |p: i64| remaining_cost(&self.data, p, &mut pool.clone()).round() as u32;
+                    if let Some(p) = parts.iter().copied().find(|p| cost_of(*p) > 0 && cost_of(*p) as f64 <= gold.floor()) {
+                        buy.part = Some(p);
+                        buy.part_cost = Some(cost_of(p));
+                    }
+                }
                 remaining_cost(&self.data, s.item, &mut pool);
                 gold = (gold - buy.cost as f64).max(0.0);
                 let option = if is_boots(&s.item) { BuildOption::boots(s.item) } else { BuildOption::late_item(s.item) };
-                PlanStep { item: s.item, label: self.label(&option), buy, why: s.why, counter: s.counter, alternatives: s.alternatives }
+                PlanStep { item: s.item, label: self.label(&option), buy, why: s.why, counter: s.counter, alternatives: s.alternatives, parts }
             })
             .collect();
         BuildPlan { start, done, steps }
@@ -1274,6 +1311,14 @@ impl BuildSource for Recommender {
     }
     fn live(&self, ctx: &LiveContext) -> Result<LiveAdvice> {
         self.live_inner(ctx)
+    }
+    fn role_shares(&self) -> HashMap<i64, [f64; 5]> {
+        let mut out: HashMap<i64, [f64; 5]> = HashMap::new();
+        for v in self.source.volumes(&[]).unwrap_or_default() {
+            let k = Role::ALL.iter().position(|r| *r == v.role).unwrap_or(0);
+            out.entry(v.champion).or_default()[k] += v.games as f64;
+        }
+        out
     }
 }
 

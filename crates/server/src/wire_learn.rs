@@ -307,4 +307,7 @@ impl BuildSource for LateBuilds {
         let r = self.0.builds.read().clone().ok_or_else(|| anyhow::anyhow!("Build Fetcher is still starting (Data Dragon and the database)."))?;
         r.live(ctx)
     }
+    fn role_shares(&self) -> std::collections::HashMap<i64, [f64; 5]> {
+        self.0.builds.read().clone().map(|r| r.role_shares()).unwrap_or_default()
+    }
 }

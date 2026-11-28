@@ -97,6 +97,8 @@ export type PlanStep = {
   why: string;
   counter: boolean;
   alternatives: number[];
+  /** 1.5.3: its components still to buy, best to start with first (absent from older servers). */
+  parts?: number[];
 };
 
 export type BuildPlan = {

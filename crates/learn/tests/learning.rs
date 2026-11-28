@@ -918,3 +918,35 @@ fn live_plan_finishes_the_item_a_component_builds_into() {
     assert!(!next.steps.iter().any(|s| s.item == HYDRA));
     assert_eq!(rest(&next), rest(&later), "steady between updates");
 }
+
+/// 1.5.3: each step lists its components to buy, best first, and the part to buy now is the best one the gold covers:
+/// against a mostly physical enemy, the armor part of Death's Dance comes before its damage parts.
+#[test]
+fn live_plan_orders_each_items_components() {
+    let t = trained();
+    let rec = Recommender::new(t.src.clone(), Some(t.learner.clone()), data(), RecommendConfig::default());
+    let d = data();
+    let ad = vec![(DARIUS, vec![3071, 3047]), (60, vec![6333, 3047]), (81, vec![3031, 3006]), (117, vec![3071])];
+    let ctx = LiveContext { draft: irelia_vs_darius(), game_time_s: 900.0, my_items: vec![1055, 3153, 3047], enemy_items: ad, my_gold: 1000.0, ..Default::default() };
+    let p = rec.live(&ctx).unwrap().plan.unwrap();
+    let show = |p: &BuildPlan| p.steps.iter().map(|s| format!("{} {:?} now {:?}", s.label, s.parts.iter().map(|x| d.item(*x).unwrap().name.clone()).collect::<Vec<_>>(), s.buy.part)).collect::<Vec<_>>();
+    eprintln!("{:#?}", show(&p));
+    for s in &p.steps {
+        let from = &d.item(s.item).unwrap().from;
+        assert!(s.parts.iter().all(|x| from.contains(x)), "{}: parts from its recipe", s.label);
+        assert_eq!(s.parts.len(), from.len(), "{}: nothing owned yet", s.label);
+    }
+    // An armor part leads wherever the recipe has one (the enemy is mostly physical).
+    for s in &p.steps {
+        let armor = |x: &i64| d.item(*x).unwrap().armor > 0.0;
+        if s.parts.iter().any(armor) {
+            assert!(armor(&s.parts[0]), "{}: {:?}", s.label, show(&p));
+        }
+    }
+    // The part to buy now is the first listed part the 1,000 gold covers.
+    let first = &p.steps[0];
+    if first.buy.short > 0 {
+        let expect = first.parts.iter().copied().find(|x| d.item(*x).unwrap().gold_total <= 1000.0);
+        assert_eq!(first.buy.part, expect, "{:#?}", show(&p));
+    }
+}

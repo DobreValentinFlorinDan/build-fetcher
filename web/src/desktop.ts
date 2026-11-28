@@ -22,6 +22,8 @@ export type Bridge = {
     setVisible(v: boolean): Promise<OverlayState>;
     setClickThrough(on: boolean): Promise<OverlayState>;
     fitHeight(px: number): void;
+    /** 1.5.3: move the overlay with the mouse (only while click-through is off). Absent from older apps. */
+    startDrag?(): void;
     onState(cb: (s: OverlayState) => void): () => void;
   };
   keepAwake: { state(): Promise<unknown>; onState(cb: (s: unknown) => void): () => void };

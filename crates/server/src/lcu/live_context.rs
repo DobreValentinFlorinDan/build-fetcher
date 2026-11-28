@@ -8,6 +8,7 @@ use super::live_client::{identify, name_index};
 use bf_core::build::{DraftContext, LiveContext, Patch, Role};
 use bf_core::ddragon::StaticData;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The Live Client's `championName` is the display name ("Lee Sin", "Kai'Sa"), in the client's language; its
 /// `rawChampionName` ("game_character_displayname_LeeSin") carries Data Dragon's id whatever the language.
@@ -32,11 +33,21 @@ fn role(p: &Value) -> Option<Role> {
     p["position"].as_str().and_then(Role::from_riot)
 }
 
+fn smite(p: &Value) -> bool {
+    let spells = &p["summonerSpells"];
+    ["summonerSpellOne", "summonerSpellTwo"].iter().any(|k| {
+        let n = |f: &str| spells[*k][f].as_str().unwrap_or("").to_ascii_lowercase();
+        n("displayName").contains("smite") || n("rawDisplayName").contains("smite")
+    })
+}
+
 /// None while the user isn't among the players (spectating, loading). `fallback_role` is champ select's, for games
-/// where the Live Client leaves positions empty.
-pub fn live_context(raw: &Value, data: &StaticData, fallback_role: Option<Role>) -> Option<LiveContext> {
+/// where the Live Client leaves positions empty. `shares`: each champion's games per role (1.5.3), which with Smite
+/// and support items tells the enemies' real lanes: the Live Client's positions are the champ-select assignments,
+/// which stay put when players swap roles.
+pub fn live_context(raw: &Value, data: &StaticData, fallback_role: Option<Role>, shares: &HashMap<i64, [f64; 5]>) -> Option<LiveContext> {
     let players = raw["allPlayers"].as_array()?;
-    let (me_i, opp_i) = identify(raw, None);
+    let (me_i, _) = identify(raw, None);
     let me = players.get(me_i?)?;
     let my_team = me["team"].clone();
     let mine = |p: &Value| p["team"] == my_team;
@@ -96,9 +107,37 @@ pub fn live_context(raw: &Value, data: &StaticData, fallback_role: Option<Role>)
             _ => {}
         }
     }
-    let opponent = opp_i.map(|i| &players[i]);
+    // The enemies' lanes from who they are and what they carry, not only the assigned positions.
+    let enemy_rows: Vec<usize> = players.iter().enumerate().filter(|(i, p)| Some(*i) != me_i && !mine(p) && champion_id(p, data).is_some()).map(|x| x.0).collect();
+    let signals: Vec<bf_core::build::LaneSignals> = enemy_rows
+        .iter()
+        .map(|&i| {
+            let p = &players[i];
+            let c = champion_id(p, data).unwrap_or(0);
+            bf_core::build::LaneSignals {
+                champion: c,
+                assigned: role(p),
+                smite: smite(p),
+                support_item: items(p).iter().any(|x| bf_core::build::SUPPORT_ITEMS.contains(x)),
+                shares: shares.get(&c).copied(),
+                tag: data.champion(c).and_then(|ch| ch.tags.first().cloned()),
+            }
+        })
+        .collect();
+    let lanes = bf_core::build::assign_lanes(&signals);
+    for k in 0..enemy_rows.len() {
+        let c = signals[k].champion;
+        if let Some(e) = enemies.iter_mut().find(|e| e.0 == c) {
+            e.1 = lanes[k];
+        }
+        if let Some(o) = others.iter_mut().find(|o| !o.ally && o.champion == c) {
+            o.role = lanes[k];
+        }
+    }
+    let my_role = role(me).or(fallback_role);
+    let opponent = my_role.and_then(|r| enemy_rows.iter().zip(&lanes).find(|(_, l)| **l == Some(r)).map(|(i, _)| &players[*i]));
     Some(LiveContext {
-        draft: DraftContext { champion, role: role(me).or(fallback_role), allies, enemies, patch: Patch::parse(&data.patch) },
+        draft: DraftContext { champion, role: my_role, allies, enemies, patch: Patch::parse(&data.patch) },
         game_time_s: raw["gameData"]["gameTime"].as_f64().unwrap_or(0.0),
         my_items: items(me),
         enemy_items,
@@ -175,7 +214,7 @@ pub(crate) mod tests {
     #[test]
     fn live_context_from_a_snapshot() {
         let data = load_test_static_data();
-        let ctx = live_context(&snapshot(), &data, None).unwrap();
+        let ctx = live_context(&snapshot(), &data, None, &HashMap::new()).unwrap();
         assert_eq!(ctx.draft.champion, 103);
         assert_eq!(ctx.draft.role, Some(Role::Middle));
         assert_eq!(ctx.draft.allies.len(), 4);
@@ -196,6 +235,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// 1.5.3: the Live Client's positions are champ-select assignments. Kai'Sa assigned top swapped with Darius
+    /// assigned bottom: Darius is the top laner, and the user's opponent (CS and level) is Darius.
+    #[test]
+    fn role_swaps_in_champ_select_are_seen_through() {
+        let data = load_test_static_data();
+        let mut raw = snapshot();
+        let ps = raw["allPlayers"].as_array_mut().unwrap();
+        ps[0]["position"] = json!("TOP"); // the user plays top here
+        ps[5]["position"] = json!("BOTTOM"); // Darius
+        ps[8]["position"] = json!("TOP"); // Kai'Sa
+        ps[6]["summonerSpells"]["summonerSpellTwo"]["displayName"] = json!("Smite"); // Vi
+        let shares: HashMap<i64, [f64; 5]> = [
+            (122, [0.92, 0.0, 0.03, 0.0, 0.05]),
+            (254, [0.05, 0.95, 0.0, 0.0, 0.0]),
+            (134, [0.0, 0.0, 0.9, 0.0, 0.1]),
+            (145, [0.01, 0.0, 0.04, 0.95, 0.0]),
+            (111, [0.0, 0.0, 0.0, 0.0, 1.0]),
+        ]
+        .into_iter()
+        .collect();
+        let ctx = live_context(&raw, &data, None, &shares).unwrap();
+        assert!(ctx.draft.enemies.contains(&(122, Some(Role::Top))), "{:?}", ctx.draft.enemies);
+        assert!(ctx.draft.enemies.contains(&(145, Some(Role::Bottom))), "{:?}", ctx.draft.enemies);
+        assert_eq!((ctx.opponent_level, ctx.opponent_cs), (Some(13), Some(150)), "Darius, not Kai'Sa (level 10)");
+        assert!(ctx.players.iter().any(|p| p.champion == 122 && p.role == Some(Role::Top)));
+        // Without stored games, the champions' tags still see it.
+        let ctx = live_context(&raw, &data, None, &HashMap::new()).unwrap();
+        assert!(ctx.draft.enemies.contains(&(122, Some(Role::Top))), "{:?}", ctx.draft.enemies);
+    }
+
     #[test]
     fn from_the_chaos_side_and_without_positions() {
         let data = load_test_static_data();
@@ -204,12 +273,13 @@ pub(crate) mod tests {
         for p in raw["allPlayers"].as_array_mut().unwrap() {
             p["position"] = json!("");
         }
-        let ctx = live_context(&raw, &data, Some(Role::Middle)).unwrap();
+        let ctx = live_context(&raw, &data, Some(Role::Middle), &HashMap::new()).unwrap();
         assert_eq!(ctx.draft.champion, 134);
         assert_eq!(ctx.draft.role, Some(Role::Middle), "champ select's role when the game shows none");
         assert_eq!(ctx.towers, (1, 2));
         assert_eq!(ctx.barons, (1, 0));
-        assert_eq!(ctx.opponent_cs, None, "no positions: no lane opponent");
+        // 1.5.3: no positions, yet the lanes come from the champions (Ahri, a mage, is the enemy mid).
+        assert_eq!(ctx.opponent_cs, Some(171), "Ahri, the enemy mid, from the champions alone");
         assert_eq!((ctx.team_kills, ctx.enemy_kills), (11, 10));
     }
 
@@ -218,7 +288,7 @@ pub(crate) mod tests {
         let data = load_test_static_data();
         let mut raw = snapshot();
         raw["activePlayer"] = json!({});
-        assert!(live_context(&raw, &data, None).is_none());
-        assert!(live_context(&json!({}), &data, None).is_none());
+        assert!(live_context(&raw, &data, None, &HashMap::new()).is_none());
+        assert!(live_context(&json!({}), &data, None, &HashMap::new()).is_none());
     }
 }

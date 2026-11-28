@@ -884,3 +884,37 @@ fn live_plan_orders_the_build_and_follows_the_game() {
         assert!(q.steps[0].buy.cost < lead.gold_total as u32, "the part counts as paid");
     }
 }
+
+/// 1.5.2: a component bought keeps its item on the path. Tiamat and Ravenous Hydra share the Cleave passive, so the
+/// owned Tiamat used to block Hydra and the plan jumped to other items; basic boots blocked every tier-2 boots.
+#[test]
+fn live_plan_finishes_the_item_a_component_builds_into() {
+    let t = trained();
+    let rec = Recommender::new(t.src.clone(), Some(t.learner.clone()), data(), RecommendConfig::default());
+    let d = data();
+    let classes = bf_learn::features::ItemClasses::new(&d);
+    let show = |p: &BuildPlan| p.steps.iter().map(|s| format!("{} [{}] {}", s.label, s.buy.cost, s.why)).collect::<Vec<_>>();
+    const TIAMAT: i64 = 3077;
+    const HYDRA: i64 = 3074;
+    assert!(d.item(HYDRA).unwrap().from.contains(&TIAMAT), "fixture: Hydra builds from Tiamat");
+    let at = |items: Vec<i64>, minute: f64| LiveContext { draft: irelia_vs_darius(), game_time_s: minute * 60.0, my_items: items, my_gold: 300.0, ..Default::default() };
+
+    let before = rec.live(&at(vec![1055], 6.0)).unwrap().plan.unwrap();
+    assert!(before.steps.iter().any(|s| s.item == HYDRA), "Hydra is on this path: {:#?}", show(&before));
+    let a = rec.live(&at(vec![1055, TIAMAT, 1001], 10.0)).unwrap();
+    let p = a.plan.unwrap();
+    eprintln!("with Tiamat: {:#?}", show(&p));
+    assert_eq!(p.steps[0].item, HYDRA, "finish Hydra first: {:#?}", show(&p));
+    assert!(p.steps[0].buy.cost <= d.item(HYDRA).unwrap().gold_total as u32 - 1200, "Tiamat counts as paid");
+    assert!(p.steps.iter().any(|s| classes.boots.contains(&s.item)), "basic boots still lead to boots: {:#?}", show(&p));
+    // The rest of the path is the one shown before Tiamat (boots still after the first item), Hydra pulled to the front.
+    let rest = |p: &BuildPlan| p.steps.iter().map(|s| s.item).filter(|i| *i != HYDRA && !classes.boots.contains(i)).collect::<Vec<_>>();
+    assert_eq!(rest(&p), rest(&before), "{:#?} vs {:#?}", show(&p), show(&before));
+
+    // Hydra finished: the next core item follows, and the order holds from one minute to the next.
+    let next = rec.live(&at(vec![1055, HYDRA, 1001], 13.0)).unwrap().plan.unwrap();
+    let later = rec.live(&at(vec![1055, HYDRA, 1001], 15.0)).unwrap().plan.unwrap();
+    eprintln!("after Hydra: {:#?}", show(&next));
+    assert!(!next.steps.iter().any(|s| s.item == HYDRA));
+    assert_eq!(rest(&next), rest(&later), "steady between updates");
+}

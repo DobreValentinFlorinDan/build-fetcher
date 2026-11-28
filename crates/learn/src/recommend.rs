@@ -142,6 +142,8 @@ struct PlanInput<'a> {
     start: &'a [RankedOption],
     cores: &'a [RankedOption],
     firsts: &'a [RankedOption],
+    /// Late items by their counts: the path after the core (1.5.2), steady from one update to the next.
+    lates: &'a [RankedOption],
     /// Every open candidate, best first.
     ranked: &'a [RankedOption],
     counters: &'a [(RankedOption, String)],
@@ -795,8 +797,14 @@ impl Recommender {
         let role_thin = ev.lane_games < self.config.role_min_games;
         let owned = &ctx.my_items;
         let has_boots = owned.iter().any(|i| self.classes.boots.contains(i));
+        // An owned component of `id` doesn't block it (1.5.2): Tiamat and Ravenous Hydra share Cleave, Sheen and Trinity
+        // Force share Spellblade, basic boots and tier-2 boots share Boots, but the shop turns the one into the other.
         let open = |id: i64| -> bool {
-            !owned.contains(&id) && is_purchasable_item(self.data.item(id)) && self.excl.blocker(owned, id).is_none() && !(has_boots && self.classes.boots.contains(&id))
+            if owned.contains(&id) || !is_purchasable_item(self.data.item(id)) || (has_boots && self.classes.boots.contains(&id)) {
+                return false;
+            }
+            let kept: Vec<i64> = owned.iter().copied().filter(|i| !self.recipe_contains(id, *i)).collect();
+            self.excl.blocker(&kept, id).is_none()
         };
         // Per item, the best evidence among the item sections (late items first: in game, that is the question).
         let mut cands: BTreeMap<i64, (Stats, Estimate, OptionKind)> = BTreeMap::new();
@@ -941,7 +949,8 @@ impl Recommender {
                 pool.push(o.clone());
             }
         }
-        let plan = self.plan(ctx, &PlanInput { start: &start, cores: &cores, firsts: &firsts, ranked: &pool, counters: &counters, wants: &wants, enemy: &enemy }, &open);
+        let lates = self.ranked_kind(&ev, OptionKind::LateItem, opponent.is_some(), profile.is_some(), role_thin);
+        let plan = self.plan(ctx, &PlanInput { start: &start, cores: &cores, firsts: &firsts, lates: &lates, ranked: &pool, counters: &counters, wants: &wants, enemy: &enemy }, &open);
         Ok(LiveAdvice { next_buys, counters, predicted_win: now.map(|n| n.0), notes, buys, plan: Some(plan) })
     }
 
@@ -1050,8 +1059,9 @@ impl Recommender {
             steps.insert(at, Step { item: o.option.item_ids()[0], why: w.reason.clone(), counter: true, alternatives });
             placed = at + 1;
         }
-        // 4. The rest from the ranked items (the model's order in tier A).
-        for o in inp.ranked {
+        // 4. The rest: late items by their counts first, so the path stays put as the game state moves (the model's
+        //    order shifts with every update), then the ranked items when those run out.
+        for o in inp.lates.iter().chain(inp.ranked) {
             if steps.len() >= slots {
                 break;
             }

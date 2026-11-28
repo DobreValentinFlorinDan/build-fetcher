@@ -853,8 +853,11 @@ fn live_plan_orders_the_build_and_follows_the_game() {
         assert!(!owned.contains(&s.item) && excl.blocker(&owned, s.item).is_none(), "{}", s.label);
         assert!(!classes.boots.contains(&s.item), "boots already built");
     }
-    let first = d.item(p.steps[0].item).unwrap();
-    assert!(p.steps[0].counter && first.magic_resist > 0.0 && p.steps[0].why.contains("magic"), "{:#?}", show(&p));
+    // 1.5.4: the answer comes right after the core items still to build, never before them.
+    let k = p.steps.iter().position(|s| s.counter).unwrap_or_else(|| panic!("an answer: {:#?}", show(&p)));
+    let mr = d.item(p.steps[k].item).unwrap();
+    assert!(mr.magic_resist > 0.0 && p.steps[k].why.contains("magic"), "{:#?}", show(&p));
+    assert!(p.steps[..k].iter().all(|s| s.why.starts_with("Core item")), "only core items before it: {:#?}", show(&p));
 
     // In lane: the lane opponent's own components count (Darius with two attack damage parts asks for armor).
     let lane = LiveContext {
@@ -948,5 +951,31 @@ fn live_plan_orders_each_items_components() {
     if first.buy.short > 0 {
         let expect = first.parts.iter().copied().find(|x| d.item(*x).unwrap().gold_total <= 1000.0);
         assert_eq!(first.buy.part, expect, "{:#?}", show(&p));
+    }
+}
+
+/// 1.5.4: answers to the enemy never jump ahead of the core. With nothing built against a healing team, the three core
+/// items come first (boots second), then the anti-heal item, which names its cheap component for buying early.
+#[test]
+fn live_plan_keeps_the_core_before_answers() {
+    let t = trained();
+    let rec = Recommender::new(t.src.clone(), Some(t.learner.clone()), data(), RecommendConfig::default());
+    let d = data();
+    let classes = bf_learn::features::ItemClasses::new(&d);
+    let show = |p: &BuildPlan| p.steps.iter().map(|s| format!("{} — {}", s.label, s.why)).collect::<Vec<_>>();
+    let heal = vec![(DARIUS, vec![1036, 1053]), (60, vec![3074, 6333]), (134, vec![6655, 4633]), (81, vec![3072, 3006]), (117, vec![3153])];
+    let ctx = LiveContext { draft: irelia_vs_darius(), game_time_s: 360.0, my_items: vec![1055], enemy_items: heal, my_gold: 500.0, ..Default::default() };
+    let a = rec.live(&ctx).unwrap();
+    let p = a.plan.unwrap();
+    eprintln!("{:#?}", show(&p));
+    // The Build page's core, in its order.
+    let b = rec.recommend(&irelia_vs_darius()).unwrap();
+    let core = b.sections.iter().find(|s| s.kind == OptionKind::CoreItems).unwrap().options[0].option.item_ids();
+    let items: Vec<i64> = p.steps.iter().map(|s| s.item).filter(|i| !classes.boots.contains(i)).collect();
+    assert_eq!(items[..3], core[..], "the Build page's core first: {:#?}", show(&p));
+    if let Some(k) = p.steps.iter().position(|s| s.counter && !classes.boots.contains(&s.item)) {
+        let before = p.steps[..k].iter().filter(|s| !classes.boots.contains(&s.item)).count();
+        assert!(before >= 3, "an answer after the core: {:#?}", show(&p));
+        assert!(p.steps[k].why.starts_with("After your core"), "{:#?}", show(&p));
     }
 }

@@ -942,16 +942,25 @@ impl Recommender {
                 buys.push(self.buy_note(id, &ctx.my_items, ctx.my_gold, &enemy));
             }
         }
-        let start = self.ranked_kind(&ev, OptionKind::StartingItems, opponent.is_some(), profile.is_some(), role_thin);
-        let cores = self.ranked_kind(&ev, OptionKind::CoreItems, opponent.is_some(), profile.is_some(), role_thin);
-        let firsts = self.ranked_kind(&ev, OptionKind::FirstItem, opponent.is_some(), profile.is_some(), role_thin);
+        // 1.5.4: the plan's path is the Build page's: the same counts read with the draft's enemy damage profile (not
+        // the in-game item mix, which moves all game), cores led by the top first item as the Build page orders them.
+        let enemy_champs: Vec<i64> = d.enemies.iter().map(|e| e.0).collect();
+        let draft_profile = DamageProfile::of_team(&self.data, &enemy_champs);
+        let ev_draft = self.evidence(d.champion, role, opponent, draft_profile)?;
+        let (has_opp, has_dp) = (opponent.is_some(), draft_profile.is_some());
+        let start = self.ranked_kind(&ev_draft, OptionKind::StartingItems, has_opp, has_dp, role_thin);
+        let firsts = self.ranked_kind(&ev_draft, OptionKind::FirstItem, has_opp, has_dp, role_thin);
+        let mut cores = self.ranked_kind(&ev_draft, OptionKind::CoreItems, has_opp, has_dp, role_thin);
+        if let Some(f) = firsts.first().and_then(|o| o.option.item_ids().first().copied()) {
+            cores.sort_by_key(|o| o.option.item_ids().first() != Some(&f));
+        }
         let mut pool = ranked_all;
         for o in &next_buys {
             if !pool.iter().any(|p| p.option.item_ids()[0] == o.option.item_ids()[0]) {
                 pool.push(o.clone());
             }
         }
-        let lates = self.ranked_kind(&ev, OptionKind::LateItem, opponent.is_some(), profile.is_some(), role_thin);
+        let lates = self.ranked_kind(&ev_draft, OptionKind::LateItem, has_opp, has_dp, role_thin);
         let plan = self.plan(ctx, &PlanInput { start: &start, cores: &cores, firsts: &firsts, lates: &lates, ranked: &pool, counters: &counters, wants: &wants, enemy: &enemy, magic: magic_me }, &open);
         Ok(LiveAdvice { next_buys, counters, predicted_win: now.map(|n| n.0), notes, buys, plan: Some(plan) })
     }
@@ -1073,18 +1082,34 @@ impl Recommender {
             boots_step = Some(Step { item: pick.0.option.item_ids()[0], why, counter: pick.1.is_some(), alternatives });
         }
         let slots = (6 - usize::from(has_boots || boots_step.is_some())).saturating_sub(built);
-        // 3. Answers to the enemy's build, unless something built, planned or the boots already answer it.
-        let mut placed = 0;
-        for w in inp.wants {
+        // 3. Answers to the enemy's build, unless something built, planned or the boots already answer it. 1.5.4: they
+        //    come right after the core items still to build (the lane opponent's first), never before them; a cheap
+        //    component of the answer (Executioner's Calling, a cloak, a vest) is named for buying early if needed.
+        let core_left = steps.len();
+        let mut placed = core_left;
+        let mut wants: Vec<&Want> = inp.wants.iter().collect();
+        wants.sort_by_key(|w| !w.lane);
+        for w in wants {
             let answered = |id: &i64| self.data.item(*id).map(|i| w.kind.fits(i)).unwrap_or(false);
             if done.iter().any(answered) || steps.iter().take(slots).any(|s| answered(&s.item)) || boots_step.as_ref().map(|b| answered(&b.item)).unwrap_or(false) {
                 continue;
             }
             let Some((o, _)) = inp.counters.iter().find(|(o, r)| *r == w.reason && fits(o.option.item_ids()[0], &steps)) else { continue };
-            let at = if w.lane { 1 } else { 2 };
-            let at = (at as usize).saturating_sub(built).max(placed).min(steps.len());
+            let at = placed.min(steps.len());
             let alternatives = inp.counters.iter().filter(|(x, r)| *r == w.reason && x.option != o.option).map(|(x, _)| x.option.item_ids()[0]).take(2).collect();
-            steps.insert(at, Step { item: o.option.item_ids()[0], why: w.reason.clone(), counter: true, alternatives });
+            let id = o.option.item_ids()[0];
+            let early = self
+                .data
+                .item(id)
+                .into_iter()
+                .flat_map(|it| it.from.iter().copied())
+                .filter_map(|c| self.data.item(c))
+                .filter(|c| w.kind.fits(c) && c.gold_total <= 1100.0)
+                .min_by(|a, b| a.gold_total.total_cmp(&b.gold_total))
+                .map(|c| format!(" · {} early if it hurts", c.name))
+                .unwrap_or_default();
+            let why = if core_left > 0 { format!("After your core: {}{early}", w.reason) } else { format!("{}{early}", w.reason) };
+            steps.insert(at, Step { item: id, why, counter: true, alternatives });
             placed = at + 1;
         }
         // 4. The rest: late items by their counts first, so the path stays put as the game state moves (the model's

@@ -96,6 +96,8 @@ pub struct App {
     draft_gen: AtomicU64,
     /// Champ select's role, for a game whose Live Client data have no positions.
     last_role: Mutex<Option<Role>>,
+    /// Each champion's games per role and when they were read (1.5.3): tells the enemies' real lanes in game.
+    role_shares: Mutex<(i64, Arc<std::collections::HashMap<i64, [f64; 5]>>)>,
     pub live: Mutex<Option<LiveState>>,
     live_ask: Mutex<LiveAsk>,
     live_running: Mutex<Option<Arc<AtomicBool>>>,
@@ -118,6 +120,7 @@ impl App {
             draft: Mutex::new(None),
             draft_gen: AtomicU64::new(0),
             last_role: Mutex::new(None),
+            role_shares: Mutex::new((0, Arc::new(Default::default()))),
             live: Mutex::new(None),
             live_ask: Mutex::new(LiveAsk::default()),
             live_running: Mutex::new(None),
@@ -344,7 +347,15 @@ impl App {
         if let Some(a) = self.activity.set_live_game(true) {
             self.activity_changed(a);
         }
-        let ctx = self.static_data().and_then(|d| live_context(raw, &d, *self.last_role.lock()));
+        let shares = {
+            let mut c = self.role_shares.lock();
+            // Read once, then every 10 minutes (a quick GROUP BY over the champion-role table); again while empty.
+            if now_ms().saturating_sub(c.0) >= 600_000 || c.1.is_empty() {
+                *c = (now_ms(), Arc::new(self.h.builds.role_shares()));
+            }
+            c.1.clone()
+        };
+        let ctx = self.static_data().and_then(|d| live_context(raw, &d, *self.last_role.lock(), &shares));
         let state = {
             let mut l = self.live.lock();
             let advice = l.as_ref().and_then(|s| s.advice.clone());

@@ -1275,6 +1275,14 @@ impl BuildSource for Recommender {
     fn live(&self, ctx: &LiveContext) -> Result<LiveAdvice> {
         self.live_inner(ctx)
     }
+    fn role_shares(&self) -> HashMap<i64, [f64; 5]> {
+        let mut out: HashMap<i64, [f64; 5]> = HashMap::new();
+        for v in self.source.volumes(&[]).unwrap_or_default() {
+            let k = Role::ALL.iter().position(|r| *r == v.role).unwrap_or(0);
+            out.entry(v.champion).or_default()[k] += v.games as f64;
+        }
+        out
+    }
 }
 
 /// Gold still to pay for `id` when the items in `pool` are owned: the recipe's own price plus each component's
